@@ -1,112 +1,58 @@
 # dsh-human-subagent
-A [DeepSeek Harness](https://github.com/deepseek-ai) (DSH) plugin that lets the **agent hand a task to you, the user**, instead of doing it itself.
 
-It registers a Host tool, `ask_user_as_subagent`. When the agent calls it, the Web UI shows a **timed task card** with the delegated task; you type an answer, hand it back, or let the timer run out. The answer becomes the tool result.
+这是一个 DeepSeek Harness（DSH）插件。主 Agent 调用 `ask_user_as_subagent` 时，Web 界面会弹出带计时器的任务卡片。你可以提交回答或交回任务；提交的内容会作为工具结果返回给主 Agent。
 
-这是一个 dsh 插件：主 Agent 将任务委派给该工具后，Web UI 会显示用户任务卡片；用户提交的内容作为调用结果返回，在 Agent 看来就像普通子 Agent 的回复。
+## 安装与启用
 
-How readily the agent delegates is controlled by a single **delegation bias** setting, which is injected into the agent's system prompt.
-
-## Features
-
-- `ask_user_as_subagent` Host tool — the agent delegates a task to the user.
-- Timed task card rendered in the Harness Web UI (`shell.overlay`).
-- Live `delegationBias` knob (0–100) that reshapes the agent's prompt section at runtime.
-- Live `subagentDescription` free text that tells the main agent what this subagent is, injected as its own system-prompt section.
-- Optional `timeoutSeconds` wait limit; `0` waits indefinitely.
-- Localized card/metadata in English and Chinese (`locale/en.json`, `locale/zh.json`).
-
-## Requirements
-
-- A working DSH installation with the Web UI (`dsh web`).
-- The plugin's client half targets the Web platform only.
-
-## Install
-
-### 1. Install the package into your profile
-
-The package is published here as a GitHub repository, and DSH installs bundles through the Plugin Manager.
-
-**From the Web UI:** open the Plugin Manager panel and install the bundle from the repository spec:
-
-```
-github:cancanqiqi/dsh-human-subagent
-```
-
-**From the CLI**, using the profile you actually boot:
+在 DSH 的插件管理器中输入 `github:cancanqiqi/dsh-human-subagent` 安装，也可以用命令行安装到实际使用的配置档：
 
 ```bash
-dsh plugin --profile <your-profile> install github:cancanqiqi/dsh-human-subagent
+dsh plugin --profile <你的配置档> install github:cancanqiqi/dsh-human-subagent
 ```
 
-Either way, DSH runs pnpm for you, adds the package to the profile's dependencies, and selects it as a bundle. Do not hand-edit the profile's `package.json` for this.
+如果插件没有自动启用，请在插件管理器中手动启用。更新已安装的插件后，重启 `dsh web` 并刷新页面以加载新版。插件的界面部分仅支持 Web。
 
-### 2. Enable it
+## 使用任务卡片
 
-If it does not activate immediately, enable the row in the Plugin Manager. A newly installed bundle usually activates through HMR; replacing an already-installed package needs a `dsh web` restart before the fresh JavaScript module generation loads.
+- **回答任务**：直接填写答案；如果 Agent 提供了 2–8 个预设选项，可以单选，也可以选「其他」输入自定义回答。
+- **查看附图**：先把图片上传到发起委派的同一会话。Agent 可用 `images: ["latest-image:1", "latest-image:2"]` 引用最近一条含图片附件的消息中的图片，从 1 开始编号，每次最多 4 张。不接受 HTTPS 链接、本地文件路径或 Base64。
+- **放大附图**：点击缩略图打开大图，点击「关闭预览」或按 `Esc` 返回卡片。
+- **交回任务**：不提交答案，结束本次委派。如果设置了等待时限，到期也会结束。
 
-### 3. Configure (optional)
+默认用简体中文撰写任务、背景和选项，明确要求其他语言时除外。每次委派只提一个任务或问题，收到答复后再决定是否追问。
 
-Everything below is editable from **Settings → Plugins → Ask User as Subagent**, or in the profile's `cordis.patch.yml` directly. That layer **replaces the bundle's `config` wholesale**, so repeat every key you want to keep:
+## 配置
+
+打开「设置 → 插件 → Ask User as Subagent」：
+
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| `delegationBias` | `50` | 委派倾向，范围 0–100。0 偏向自行完成，50 较均衡，100 会主动寻找可委派的步骤。 |
+| `timeoutSeconds` | `0` | 等待答复的秒数。0 表示无限等待。 |
+| `subagentDescription` | 空 | 写入主 Agent 系统提示词的子代理描述，最多 2,000 字符。留空使用默认设定。 |
+
+描述可从「设备协助」「主动学习」「澄清需求」「方案复核」四个预设开始。选中预设只会替换草稿，可以继续修改，点击「保存」后才会生效。设备协助不应索取密码或验证码；卡片中的答复不能代替系统权限确认。
+
+也可以直接编辑配置档的 `cordis.patch.yml`。该层会整体替换插件的 `config`，请保留所有仍需使用的配置项：
 
 ```yaml
 - id: ask-user-subagent
   config:
     delegationBias: 80
     timeoutSeconds: 0
-    subagentDescription: "A reviewer that reads code and reports defects."
+    subagentDescription: "擅长审阅代码，并指出最重要的问题。"
 ```
 
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `delegationBias` | number, 0–100 | `50` | `0` — the agent almost always does the work itself. `50` — balanced. `100` — it looks for every reasonable chance to hand a task to you. |
-| `timeoutSeconds` | number | `0` | Seconds the agent waits for your answer before the call settles as a timeout. `0` waits indefinitely. |
-| `subagentDescription` | string, ≤ 2000 chars | `""` | How the **main agent** should understand this subagent: what it is good at, and what kind of task to hand it. It is appended to the agent's system prompt as a description of the subagent. Empty leaves the default framing. |
-
-All three keys are validated by the plugin itself. A change takes effect without a restart.
-
-`subagentDescription` is free text, so it is flattened to a single line before it reaches the prompt: a newline or a `##` heading inside a system-prompt section would otherwise read as structure you never wrote.
-
-In **Description presets**, choose Device assistance, Active learning, Clarify intent, or Second opinion. Loading a preset replaces only the draft; edit the text below it and click **Save** to apply it. Device assistance can request an interactive step, but a response is not a system approval: it must not request passwords or verification codes, bypass UAC, or treat a reply as proof of elevation.
-
-Delegated tasks, context, and options default to Simplified Chinese unless another language is explicitly requested. Each call should contain exactly one task or question; follow-ups wait for its result.
-
-## Usage
-
-Once active, the agent gains the `ask_user_as_subagent` tool. There is nothing to call by hand — the agent decides when to delegate, guided by `delegationBias`. When it does, a card appears over the Web UI:
-
-- **Submit** — your answer is returned to the agent as the tool result.
-- **Hand back** — the call settles as `cancelled`.
-- The timer — the call settles as a timeout once `timeoutSeconds` elapses.
-
-### Choices and image previews
-
-The agent can supply 2–8 preset answers. The card adds **Other (custom answer)** automatically so you can write your own response.
-
-To share images with a delegation, first upload them in the same chat. The agent can pass up to four references, such as `images: ["latest-image:1", "latest-image:2"]`, to select images from the most recent message with image attachments (numbering starts at 1). External HTTPS URLs and local file paths are not accepted. Click a thumbnail to enlarge it; press **Esc** or select **Close preview** to return to the card.
-
-## Develop
+## 开发与测试
 
 ```bash
-pnpm install          # or npm install
-npm run verify        # 90-check Host harness over real HTTP
-npm run verify:config # config/shape checks
+pnpm install
+npm run verify
+npm run verify:config
 ```
 
-`dev/verify-host.mjs` exercises the real Host module over real HTTP: registration, prompt-section rendering per bias band, subagent-description injection and sanitization, pending-task visibility, answer/cancel/abort settlement, empty-input rejection, subagent refusal, and unknown-op handling.
+`verify` 通过 HTTP 检查服务端工具注册、任务生命周期和设置保存等行为；`verify:config` 检查配置字段及其可编辑性。修改服务端代码后需要重启 `dsh web`。
 
-Host-side changes require a `dsh web` restart (a plugin module loads once per process). Client-side changes are served fresh.
+## 许可证
 
-## Notes
-
-- The client half is plain JavaScript in the module table: no JSX and no Harness Client package imports. The card builds its DOM with `React.createElement` and styles itself using `--dsw-alias-*` theme tokens only.
-- The client half polls the Host route every 1.5 s while mounted; there is no push channel.
-- The transport keeps its `/api` prefix (`/api/local/ask-user-subagent/tasks`): the Connection carrier only serves exact fetch routes under that prefix.
-- Settings fields need `role('volatile')` on the schema node, or the settings service projects no editable form for them. `subagentDescription` carries it for that reason.
-- The description is written back to the profile patch as a double-quoted single-line YAML scalar, so a `:`, a `#`, or a quote inside it cannot break the document.
-
-## License
-
-[MIT](./LICENSE) © 2025 惨戚 (cancanqiqi)
-
-Release history: [CHANGELOG.md](./CHANGELOG.md). Current version **1.1.0**.
+[MIT](./LICENSE) © 2025 惨戚（cancanqiqi）。版本记录见 [CHANGELOG.md](./CHANGELOG.md)。
