@@ -67,6 +67,10 @@ All three keys are validated by the plugin itself. A change takes effect without
 
 `subagentDescription` is free text, so it is flattened to a single line before it reaches the prompt: a newline or a `##` heading inside a system-prompt section would otherwise read as structure you never wrote.
 
+In **Description presets**, choose Device assistance, Active learning, Clarify intent, or Second opinion. Loading a preset replaces only the draft; edit the text below it and click **Save** to apply it. Device assistance can request an interactive step, but a response is not a system approval: it must not request passwords or verification codes, bypass UAC, or treat a reply as proof of elevation.
+
+Delegated tasks, context, and options default to Simplified Chinese unless another language is explicitly requested. Each call should contain exactly one task or question; follow-ups wait for its result.
+
 ## Usage
 
 Once active, the agent gains the `ask_user_as_subagent` tool. There is nothing to call by hand — the agent decides when to delegate, guided by `delegationBias`. When it does, a card appears over the Web UI:
@@ -74,6 +78,12 @@ Once active, the agent gains the `ask_user_as_subagent` tool. There is nothing t
 - **Submit** — your answer is returned to the agent as the tool result.
 - **Hand back** — the call settles as `cancelled`.
 - The timer — the call settles as a timeout once `timeoutSeconds` elapses.
+
+### Choices and image previews
+
+The agent can supply 2–8 preset answers. The card adds **Other (custom answer)** automatically so you can write your own response.
+
+To share images with a delegation, first upload them in the same chat. The agent can pass up to four references, such as `images: ["latest-image:1", "latest-image:2"]`, to select images from the most recent message with image attachments (numbering starts at 1). External HTTPS URLs and local file paths are not accepted. Click a thumbnail to enlarge it; press **Esc** or select **Close preview** to return to the card.
 
 ## Develop
 

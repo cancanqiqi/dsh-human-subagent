@@ -43,6 +43,8 @@ function taskPayload(record) {
     task: record.task,
     context: record.context ?? '',
     startedAt: record.createdAt,
+    choices: record.choices,
+    images: record.images,
   };
 }
 
@@ -243,11 +245,21 @@ function definition(ctx, timeoutSeconds) {
     description:
       "Delegate a piece of the current work to a subagent and wait for its result. The call returns once that subagent has finished the task, and its answer becomes this call's result. " +
       'This subagent works independently of your tools: it holds knowledge, access, and material that this environment does not, so hand it the part it is better placed to answer and keep the part that must happen here. ' +
-      'It works one task at a time, so keep each call to a single task and state exactly what you need back.',
+      '默认用简体中文撰写任务、背景和选项；明确要求其他语言时除外。每次调用只提出一个独立任务或问题，不要把多项要求合并。收到结果后，再决定是否需要下一次调用。',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
+        choices: {
+          type: 'array', minItems: 2, maxItems: 8, uniqueItems: true,
+          items: { type: 'string', minLength: 1, maxLength: 240 },
+          description: 'Preset answers for single-choice tasks. A custom answer is added automatically.',
+        },
+        images: {
+          type: 'array', maxItems: 4,
+          items: { type: 'string', maxLength: 4096 },
+          description: '仅接受当前会话已上传的图片。用 latest-image:N 引用最近一条含图片附件的消息中的第 N 张图，从 1 开始。禁止传 HTTPS 链接或本地路径；没有附件时先请对方上传。',
+        },
         task: {
           type: 'string',
           description:
@@ -312,7 +324,12 @@ function definition(ctx, timeoutSeconds) {
       if (agent === undefined) {
         throw new Error('ask_user_as_subagent needs a live agent to reach the user interface.');
       }
-      if (!ctx.agents.roots().includes(agent)) {
+      // Newer DSH versions mark runtime subagents in the session header and no
+      // longer expose roots(). Keep the legacy check where it is available.
+      if (
+        agent.session?.header?.origin === 'subagent' ||
+        (typeof ctx.agents.roots === 'function' && !ctx.agents.roots().includes(agent))
+      ) {
         throw new Error(
           'ask_user_as_subagent is unavailable to a runtime-owned subagent; include the unresolved question in your final result instead.',
         );
@@ -321,7 +338,30 @@ function definition(ctx, timeoutSeconds) {
       if (task.length === 0) throw new Error('ask_user_as_subagent needs a non-empty `task`.');
       const context = typeof args.context === 'string' && args.context.trim().length > 0 ? args.context.trim() : undefined;
 
+      const choices = args.choices === undefined ? [] : args.choices;
+      if (!Array.isArray(choices) || (args.choices !== undefined && (choices.length < 2 || choices.length > 8)) ||
+          choices.some((value) => typeof value !== 'string' || !value.trim() || value.length > 240) ||
+          new Set(choices.map((value) => value.trim())).size !== choices.length) {
+        throw new Error('choices must contain 2–8 distinct non-empty answers, up to 240 characters each.');
+      }
+      const images = args.images === undefined ? [] : args.images;
+      if (!Array.isArray(images) || images.length > 4 || images.some((value) =>
+        typeof value !== 'string' || !/^latest-image:[1-9][0-9]{0,2}$/.test(value))) {
+        throw new Error('Only latest-image:N references to uploaded session images are accepted. Do not send HTTPS links or local paths.');
+      }
+
       const callId = exec.callId;
+       const refs = new Map();
+       const imageToken = randomUUID();
+       const imageUrls = images.map((value, index) => {
+
+         const message = (agent.session?.deriveMessages?.() ?? []).findLast((item) =>
+           Array.isArray(item.content) && item.content.some((part) => part.type === 'image' && part.attachment));
+         const ref = message?.content.filter((part) => part.type === 'image' && part.attachment)[Number(value.slice('latest-image:'.length)) - 1]?.attachment;
+         if (!ref || !ctx.get?.('attachments')) throw new Error(`Cannot resolve ${value} in this session.`);
+         refs.set(String(index), ref);
+         return `${ROUTE_PATH}?imageTask=${encodeURIComponent(callId)}&imageToken=${imageToken}&imageIndex=${index}`;
+       });
       const createdAt = Date.now();
       /** Countdown that settles the wait as a timeout; cleared as soon as the wait ends. */
       let timeoutTimer;
@@ -331,6 +371,8 @@ function definition(ctx, timeoutSeconds) {
           agentId: agent.id,
           task,
           context,
+          choices: choices.map((value) => value.trim()),
+          images: imageUrls, refs, imageToken,
           createdAt,
           settled: false,
           resolve,
@@ -509,9 +551,21 @@ function apply(ctx, config = {}) {
   const writeProfilePatch = async (nextBias, nextLimit, nextBrief) => {
     const path = await ctx.settings.prepareDocument();
     const text = await readFile(path, 'utf8');
+    const eol = text.includes('\r\n') ? '\r\n' : '\n';
     const lines = text.split(/\r?\n/);
-    const rowStart = lines.findIndex((line) => new RegExp(`^-\\s*id:\\s*["']?${name}["']?\\s*$`).test(line));
-    if (rowStart < 0) throw new Error(`the profile patch has no row with id "${name}"`);
+    let rowStart = lines.findIndex((line) => new RegExp(`^-\\s*id:\\s*["']?${name}["']?\\s*$`).test(line));
+    if (rowStart < 0) {
+      // A directly installed bundle already inserts the plugin. Add an override,
+      // not a second plugin instance. prepareDocument may seed an empty list.
+      const emptyList = lines.findIndex((line) => /^\s*\[\s*\]\s*(?:#.*)?$/.test(line));
+      if (emptyList >= 0 && lines.every((line, index) => index === emptyList || /^\s*(?:#.*)?$/.test(line))) {
+        const comment = lines[emptyList].match(/#.*$/)?.[0];
+        lines.splice(emptyList, 1, ...(comment === undefined ? [] : [comment]));
+      }
+      rowStart = lines.length;
+      if (lines.at(-1) === '') rowStart -= 1;
+      lines.splice(rowStart, 0, `- id: ${name}`);
+    }
     let rowEnd = lines.length;
     for (let index = rowStart + 1; index < lines.length; index += 1) {
       if (/^-\s/.test(lines[index])) {
@@ -549,7 +603,7 @@ function apply(ctx, config = {}) {
       setKey('timeoutSeconds', nextLimit);
       setKey('subagentDescription', quoteYaml(nextBrief));
     }
-    const next = lines.join('\n');
+    const next = lines.join(eol);
     if (next === text) return path;
     // Same-directory temp file plus rename, so a reader never sees a partial document.
     const temporary = `${path}.${randomUUID()}.tmp`;
@@ -629,6 +683,21 @@ function apply(ctx, config = {}) {
           const now = Date.now();
 
           if (request.method === 'GET' || request.method === 'HEAD') {
+            const query = new URL(request.url).searchParams;
+            if (query.has('imageTask')) {
+              const record = pendingCalls.get(query.get('imageTask'));
+              const ref = record?.refs.get(query.get('imageIndex'));
+              if (!ref || record.imageToken !== query.get('imageToken')) return json({ error: 'image not found' }, 404);
+              try {
+                const stored = await ctx.get('attachments').readImage(ref, request.signal);
+                return new Response(request.method === 'HEAD' ? null : stored.data, { headers: {
+                  'content-type': stored.ref.mediaType, 'cache-control': 'private, no-store',
+                  'x-content-type-options': 'nosniff',
+                } });
+              } catch {
+                return json({ error: 'image unavailable' }, 404);
+              }
+            }
             return json({ tasks: [...pendingCalls.values()].map(taskPayload), now });
           }
 
@@ -644,7 +713,11 @@ function apply(ctx, config = {}) {
           if (op === 'answer') {
             const record = pendingCalls.get(callId);
             if (record === undefined) return json({ ok: false, reason: 'no-such-task' }, 404);
-            const text = typeof body.text === 'string' ? body.text : '';
+            const index = body.choiceIndex;
+            if (index !== undefined && (!Number.isInteger(index) || index < 0 || index >= record.choices.length)) {
+              return json({ error: 'invalid choice index' }, 400);
+            }
+            const text = index === undefined ? (typeof body.text === 'string' ? body.text : '') : record.choices[index];
             if (text.trim().length === 0) return json({ error: 'an answer cannot be empty' }, 400);
             return json({
               ok: settle(record, {

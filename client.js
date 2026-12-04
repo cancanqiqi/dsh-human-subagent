@@ -87,6 +87,7 @@ window.__ModuleLoader__.load({
     function TaskCard() {
       const [task, setTask] = React.useState(null);
       const [text, setText] = React.useState('');
+      const [selection, setSelection] = React.useState(null);
       const [busy, setBusy] = React.useState(false);
       const [error, setError] = React.useState('');
       const [now, setNow] = React.useState(() => Date.now());
@@ -124,6 +125,7 @@ window.__ModuleLoader__.load({
       // A new task starts from an empty answer.
       React.useEffect(() => {
         setText('');
+        setSelection(null);
         setError('');
       }, [callId]);
 
@@ -163,7 +165,14 @@ window.__ModuleLoader__.load({
         }
       };
 
+      const choices = task.choices ?? [];
+      const showText = choices.length === 0 || selection === -1;
       const submit = async () => {
+        if (busy || (choices.length > 0 && selection === null)) return;
+        if (choices.length > 0 && selection >= 0) {
+          await send('answer', { choiceIndex: selection });
+          return;
+        }
         if (text.trim().length === 0) {
           setError(copy.empty);
           return;
@@ -218,7 +227,32 @@ window.__ModuleLoader__.load({
                   React.createElement('p', { className: 'aus-context' }, task.context),
                 )
               : null,
-            React.createElement('textarea', {
+            ...(task.images ?? []).map((src, index) => {
+              const alt = pick('Task image', '任务附图') + ' ' + (index + 1);
+              return React.createElement('div', { key: src + ':' + index },
+                React.createElement('button', { type: 'button', title: pick('Enlarge image', '放大图片'),
+                  'aria-label': pick('Enlarge', '放大') + ' ' + alt,
+                  style: { border: 0, padding: 0, background: 'transparent', cursor: 'zoom-in', maxWidth: '100%' },
+                  onClick: (event) => event.currentTarget.nextElementSibling.showModal(),
+                }, React.createElement('img', { src, alt, className: 'aus-task-image' })),
+                React.createElement('dialog', { 'aria-label': alt, style: { maxWidth: '95vw', maxHeight: '94vh' } },
+                  React.createElement('button', { type: 'button', autoFocus: true,
+                    onClick: (event) => event.currentTarget.closest('dialog').close(),
+                  }, pick('Close preview', '关闭预览')),
+                  React.createElement('img', { src, alt, style: { display: 'block', width: '85vw', height: '78vh', objectFit: 'contain' } }),
+                ),
+              );
+            }),
+            choices.length === 0 ? null : React.createElement('fieldset', { className: 'aus-choices', disabled: busy },
+              React.createElement('legend', null, pick('Choose one answer', '请选择一项')),
+              ...[...choices, pick('Other (custom answer)', '其他（自定义回答）')].map((label, index) => {
+                const value = index === choices.length ? -1 : index;
+                return React.createElement('label', { key: index },
+                  React.createElement('input', { type: 'radio', name: 'aus-choice', checked: selection === value,
+                    onChange: () => setSelection(value) }), ' ', label);
+              }),
+            ),
+            showText ? React.createElement('textarea', {
               className: 'aus-input',
               value: text,
               autoFocus: true,
@@ -227,7 +261,7 @@ window.__ModuleLoader__.load({
               disabled: busy,
               onChange: (event) => setText(event.target.value),
               onKeyDown,
-            }),
+            }) : null,
             error.length > 0 ? React.createElement('p', { className: 'aus-error', role: 'alert' }, error) : null,
           ),
           React.createElement(
@@ -248,7 +282,7 @@ window.__ModuleLoader__.load({
               {
                 type: 'button',
                 className: 'aus-button aus-button-primary',
-                disabled: busy,
+                disabled: busy || (choices.length > 0 && selection === null),
                 onClick: () => void submit(),
               },
               busy ? copy.busy : copy.submit,
@@ -334,6 +368,8 @@ window.__ModuleLoader__.load({
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
+.aus-task-image { max-width: 100%; max-height: 50vh; object-fit: contain; align-self: center; }
+.aus-choices { display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
 .aus-task {
   margin: 0 0 6px;
   white-space: pre-wrap;
@@ -444,6 +480,7 @@ window.__ModuleLoader__.load({
   font: inherit;
   resize: vertical;
 }
+.aus-preset { min-height: 0; resize: none; }
 .aus-textarea:focus {
   outline: none;
   border-color: var(--dsw-alias-brand-primary);
@@ -532,6 +569,12 @@ window.__ModuleLoader__.load({
      */
     /** Upper bound on the description, mirroring the Host's own limit. */
     const BRIEF_LIMIT = 2000;
+    const presets = [
+      ['assist', 'Device assistance', '设备协助', '你可以把当前设备上必须通过交互界面完成的小步骤交给该子代理，例如连接已配置的 VPN、在官方界面完成手机号验证或登录、选择所需文件，或检查系统弹窗。说明具体应用与目标，每次只委派一步；只要求回报完成、拒绝或遇到的问题，不索取密码、验证码或令牌。涉及 UAC 时，先说明应用、发布者（如已知）和提权目的，询问是否愿意在真实弹窗出现后核对并确认；答复同意只表示愿意核对，不代表已批准或已提权。必须以实际执行结果为准，不绕过或自动接受系统提示。'],
+      ['study', 'Active learning', '主动学习', '把该子代理当作参与练习的学习伙伴。讲完一个知识点后，可以委派一道简短的回忆、预测或辨析题，先不要泄露答案。收到回应后，指出一个值得肯定的推理点；如果答错，给一个线索，再视情况提出一道新的问题。可使用情境题或让其用自己的话解释一个概念，但每次只问一道，难度随回答调整。'],
+      ['clarify', 'Clarify intent', '澄清需求', '该子代理擅长澄清任务目标和偏好。遇到会改变方案的歧义，先问最关键的一个问题；根据回答，再逐步确认交付物、目标受众、风格、限制或取舍。可给出几个具体选项方便比较。不要一次抛出一串问题，也不要反复确认已经明确的信息。关键方向明确后，简述理解并开始执行。'],
+      ['review', 'Second opinion', '方案复核', '该子代理适合独立复核某个具体决策。给出必要背景和判断标准，每次只请求评估一个方案、发现一个关键风险，或在明确的备选项之间做一次取舍。把结果当作第二意见；有分歧时核对依据，不把推测当成事实。'],
+    ];
 
     function SettingsPage(props) {
       const [live, setLive] = React.useState(null);
@@ -696,6 +739,19 @@ window.__ModuleLoader__.load({
             'This is a tendency, not a guarantee: it raises or lowers how readily the agent reaches for the task card. A request the agent can finish on its own — a greeting, a question about this machine — still gets no card.',
             '这是一个倾向值，不是强制开关：它决定 Agent 多愿意弹出任务卡片。它自己能完成的事（打招呼、问本机上的事）依然不会弹卡片。',
           ),
+        ),
+        React.createElement('label', { className: 'aus-field' },
+          React.createElement('span', { className: 'aus-field-label' }, pick('Description presets', '描述预设')),
+          React.createElement('select', {
+            className: 'aus-textarea aus-preset', value: '', disabled: briefField.disabled,
+            onChange: (event) => {
+              const preset = presets.find(([id]) => id === event.target.value);
+              if (preset) briefField.onChange(preset[3]);
+            },
+          },
+          React.createElement('option', { value: '' }, pick('Load a preset…', '载入预设…')),
+          ...presets.map(([id, en, zh]) => React.createElement('option', { key: id, value: id }, pick(en, zh)))),
+          React.createElement('span', { className: 'aus-field-help' }, pick('Replaces the draft only. Edit it below, then Save.', '载入会替换当前草稿；可在下方修改，点击保存后生效。')),
         ),
         React.createElement(ConfigText, {
           label: pick('Describe this subagent to the main agent', '向主 Agent 描述这个子 Agent'),

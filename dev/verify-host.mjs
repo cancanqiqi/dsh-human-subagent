@@ -450,6 +450,76 @@ console.log('input guard:');
   check('runtime-owned subagent is refused', delegated);
 }
 
+console.log('compatibility without agents.roots:');
+{
+  const roots = ctx.agents.roots;
+  delete ctx.agents.roots;
+  try {
+    const { promise } = run('call-no-roots', { task: 'Check compatibility.' });
+    // Attach a rejection handler before doing any HTTP work.
+    const result = promise.catch((error) => error);
+    check('a caller can queue a task without roots()', (await get()).tasks.some(({ callId }) => callId === 'call-no-roots'));
+    await post({ op: 'answer', callId: 'call-no-roots', text: 'Compatible.' });
+    check('the caller receives the answer without roots()', (await result).answer === 'Compatible.');
+
+    const controller = new AbortController();
+    const child = { id: 'child', session: { header: { origin: 'subagent' } } };
+    const childResult = fake.tool.execute({ task: 'Check guard.' }, {
+      callId: 'call-child-no-roots', agent: child, signal: controller.signal,
+    }).catch((error) => error);
+    controller.abort();
+    check('session metadata still identifies runtime-owned subagents', /runtime-owned subagent/.test(String(await childResult)));
+  } finally {
+    ctx.agents.roots = roots;
+  }
+}
+
+console.log('first save after bundle installation:');
+{
+  settingsState.namespace = null;
+  const otherRow = '# Keep this comment\r\n- id: another-plugin\r\n  disabled: true\r\n';
+  const configUrl = `${base}/api/local/ask-user-subagent/config`;
+  for (const [initial, preserved] of [[otherRow, otherRow], ['# Empty profile\n[]\n', '# Empty profile\n']]) {
+    await writeFile(patchFile, initial, 'utf8');
+    const save = (description) => fetch(configUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ delegationBias: 60, timeoutSeconds: 15, subagentDescription: description }),
+    });
+    const first = await save('擅长审阅代码。');
+    check('first save creates a working override', first.status === 200 && (await first.json()).subagentDescription === '擅长审阅代码。');
+    const second = await save('Updated description');
+    check('second save updates the override', second.status === 200 && (await second.json()).subagentDescription === 'Updated description');
+    const patch = await readFile(patchFile, 'utf8');
+    check('keeps existing profile content and uses one override, not an insert',
+      patch.startsWith(preserved) && (patch.match(/^- id: ask-user-subagent\r?$/gm) ?? []).length === 1 && !patch.includes('insert:') && !patch.includes('[]'), patch);
+  }
+}
+
+console.log('choices and images:');
+{
+  const images = [];
+  for (const [id, response, expected] of [
+    ['preset', { choiceIndex: 1 }, 'Blue'],
+    ['custom', { text: 'Green' }, 'Green'],
+  ]) {
+    const callId = `call-${id}`;
+    const { promise } = run(callId, { task: 'Choose a color.', choices: ['Red', 'Blue'], images });
+    const listed = (await get()).tasks.find((task) => task.callId === callId);
+    check('card receives choices and images', listed?.choices.join(',') === 'Red,Blue' && listed?.images[0] === images[0]);
+    const invalid = await post({ op: 'answer', callId, choiceIndex: 9 });
+    check('rejects a forged choice index', invalid.error === 'invalid choice index');
+    await post({ op: 'answer', callId, ...response });
+    check(`returns the ${id} answer`, (await promise).answer === expected);
+  }
+  for (const [args, pattern] of [[{ choices: ['Red', ' Red '] }, /choices/], [{ images: ['file:///private.png'] }, /latest-image/], [{ images: ['https://example.com/preview.png'] }, /latest-image/]]) {
+    const { promise, controller } = run('call-invalid', { task: 'Validate', ...args });
+    const error = promise.catch((reason) => reason);
+    controller.abort();
+    check('rejects invalid task arguments', pattern.test(String(await error)));
+  }
+}
+
 console.log('unknown operations:');
 {
   const unknown = await post({ op: 'nonsense' });
